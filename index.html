@@ -158,12 +158,24 @@
   .bar i{display:block;height:100%;width:0;background:var(--grad);transition:width .2s;}
   .err{color:#ff9a9a !important;}
 
-  /* Mobile compatibility banner */
-  .compat{display:none;background:linear-gradient(135deg,rgba(255,160,60,.16),rgba(255,90,90,.12));
-    border-bottom:1px solid rgba(255,160,60,.35);color:#ffd9b0;font-size:12px;line-height:1.5;
-    padding:10px 14px;text-align:center;}
-  .compat.show{display:block;}
-  .compat b{color:#ffe9cf;}
+  /* Diagnostic bar */
+  .diag{display:block;font-size:11.5px;line-height:1.5;padding:8px 14px;text-align:center;
+    border-bottom:1px solid var(--border);}
+  .diag-ok{background:rgba(34,211,238,.10);color:#bfeef6;}
+  .diag-mob{background:linear-gradient(135deg,rgba(255,160,60,.16),rgba(255,90,90,.12));color:#ffd9b0;}
+  .diag-bad{background:linear-gradient(135deg,rgba(255,80,80,.20),rgba(255,40,40,.14));color:#ffc2c2;}
+  .diag b{color:#fff;}
+  /* Markdown in bubbles */
+  .bubble .md-h{display:block;margin:6px 0 2px;font-size:15px;color:#fff;font-weight:800;}
+  .bubble pre.md{background:#0b0b12;border:1px solid var(--border);border-radius:10px;padding:10px 12px;
+    overflow:auto;font-size:12.5px;line-height:1.45;white-space:pre;max-width:100%;margin:6px 0;}
+  .bubble code.md-i{background:#0b0b12;border:1px solid var(--border);border-radius:6px;padding:1px 5px;font-size:12.5px;}
+  /* Overlay error */
+  .ov-err{display:none;max-width:330px;max-height:170px;overflow:auto;background:#0b0b12;border:1px solid rgba(255,120,120,.4);
+    color:#ffb3b3;font-size:11px;line-height:1.45;text-align:left;padding:10px 12px;border-radius:10px;margin-top:12px;white-space:pre-wrap;word-break:break-word;}
+  .ov-actions{display:none;gap:10px;margin-top:14px;flex-wrap:wrap;justify-content:center;}
+  .ov-actions .wbtn{box-shadow:none;font-size:13px;padding:10px 16px;}
+  .ov-actions .ghost{background:transparent;border:1px solid var(--border2);color:var(--text2);}
   .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%) translateY(12px);background:rgba(20,20,28,.94);
     color:#fff;font-size:12.5px;font-weight:600;padding:10px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.1);
     box-shadow:0 10px 30px rgba(0,0,0,.45);opacity:0;pointer-events:none;z-index:90;transition:.18s;max-width:88%;text-align:center;}
@@ -185,7 +197,7 @@
     <button class="ico-btn" id="gearBtn" title="Configurações">⚙️</button>
   </header>
 
-  <div id="compat" class="compat"></div>
+  <div id="diag" class="diag"></div>
 
   <div class="settings" id="settings">
     <div class="set-row">
@@ -238,13 +250,18 @@
     <h3 id="ovTitle">Preparando o Tupã…</h3>
     <p id="ovText">Carregando o modelo de IA no seu navegador. Isso acontece uma vez.</p>
     <div class="bar"><i id="ovBar"></i></div>
+    <pre class="ov-err" id="ovErr"></pre>
+    <div class="ov-actions" id="ovActions">
+      <button class="wbtn" id="ovCopy">Copiar erro</button>
+      <button class="wbtn ghost" id="ovSmall">Tentar modelo menor</button>
+    </div>
   </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
 <script type="module">
-  import * as webllm from "https://esm.run/@mlc-ai/web-llm";
+  import * as webllm from "https://esm.run/@mlc-ai/web-llm@0.2.84";
 
   // ---------- Device detection ----------
   const IS_MOBILE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(navigator.userAgent)
@@ -302,7 +319,36 @@
   function scrollDown(){ const m=$("msgs"); m.scrollTop=m.scrollHeight; }
   function autoGrow(){ const ta=$("input"); ta.style.height="auto"; ta.style.height=Math.min(ta.scrollHeight,120)+"px"; }
 
+  // ---------- Minimal safe markdown (no external libs, XSS-safe) ----------
+  function escapeHtml(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+  function renderMarkdown(src){
+    let s = escapeHtml(src);
+    // code blocks ```...```
+    s = s.replace(/```(?:[a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g, (m,p1)=>`<pre class="md"><code>${p1.replace(/\n+$/,"")}</code></pre>`);
+    // inline code
+    s = s.replace(/`([^`\n]+)`/g, '<code class="md-i">$1</code>');
+    // headers
+    s = s.replace(/^(#{1,3})\s+(.*)$/gm, '<b class="md-h">$2</b>');
+    // bold then italic
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    s = s.replace(/\*([^*\n]+)\*/g, '<i>$1</i>');
+    // lists
+    s = s.replace(/^(?:\d+\.|[-*])\s+(.*)$/gm, '• $1');
+    // line breaks
+    s = s.replace(/\n/g, '<br>');
+    return s;
+  }
+
   // ---------- Engine ----------
+  function initCb(r){
+    const p = Math.max(0, Math.min(1, r.progress||0));
+    $("ovBar").style.width = (p*100).toFixed(0)+"%";
+    if(r.text) $("ovText").textContent = r.text;
+  }
+  const SMALL_MODEL = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+  async function loadModel(id){
+    return webllm.CreateMLCEngine(id, { initProgressCallback: initCb });
+  }
   async function ensureEngine(force=false){
     if(engine && !force && loadedModelId===currentModel) return;
     if(force && engine){ try{ await engine.unload(); }catch(e){} engine=null; loadedModelId=null; }
@@ -310,13 +356,21 @@
       ? "Baixando o modelo leve para o seu celular. Use Wi-Fi (baixa ~1–3 GB) e deixe a tela ligada. Na primeira vez demora um pouco."
       : "Baixando o modelo de IA para o seu navegador. Pode levar um pouco na primeira vez (precisa de internet).";
     showOverlay("Carregando IA…", loadMsg, true);
-    engine = await webllm.CreateMLCEngine(currentModel, {
-      initProgressCallback: (r)=>{
-        const p = Math.max(0, Math.min(1, r.progress||0));
-        $("ovBar").style.width = (p*100).toFixed(0)+"%";
-        if(r.text) $("ovText").textContent = r.text;
+    try{
+      engine = await loadModel(currentModel);
+    }catch(e){
+      // auto-fallback to smallest model once (common on low-RAM phones)
+      if(currentModel !== SMALL_MODEL){
+        toast("Falhou com esse modelo — tentando o menor (1.5B)…");
+        currentModel = SMALL_MODEL;
+        $("modelSel").value = currentModel; runDiag();
+        try{
+          engine = await loadModel(currentModel);
+        }catch(e2){ return failEngine(e2, true); }
+      } else {
+        return failEngine(e, true);
       }
-    });
+    }
     loadedModelId = currentModel;
     hideOverlay();
     $("modelTag").textContent = "pronto";
@@ -389,11 +443,12 @@
         bubble.textContent = acc;
         scrollDown();
       }
-      if(controllerAbort){ acc += "\n\n_(parado)_"; bubble.textContent=acc; }
+      if(controllerAbort) acc += "\n\n_(parado)_";
+      bubble.innerHTML = renderMarkdown(acc);
       chatHistory.push({role:"assistant", content:acc});
     }catch(e){
       typing.remove();
-      bubble.textContent = "❌ Erro ao gerar resposta: "+(e?.message||e);
+      bubble.innerHTML = "❌ Erro ao gerar resposta:<br>" + escapeHtml(e?.message||String(e));
       console.error(e);
     }finally{
       busy=false; setBusyUI(false); controllerAbort=false;
@@ -401,14 +456,20 @@
     }
   }
 
-  function failEngine(e){
+  function failEngine(e, triedSmall=false){
     hideOverlay();
     const ov=$("overlay"); ov.classList.add("show");
     $("ring").style.display="none";
     $("ovTitle").textContent="Não consegui carregar a IA 😕";
     const ovp=$("ovText");
     ovp.className="err";
-    ovp.textContent = (e?.message||String(e)) + " — Dica: use Chrome/Edge atualizado (com WebGPU) e verifique sua internet. Recarregue a página para tentar de novo.";
+    const msg = (e?.message||String(e));
+    ovp.textContent = msg + " — Dica: use Chrome/Edge atualizado (com WebGPU) e Wi-Fi na 1ª carga. Recarregue para tentar de novo.";
+    const err=$("ovErr"); err.style.display="block"; err.textContent = (e?.stack||msg);
+    $("ovActions").style.display="flex";
+    $("ovCopy").onclick=()=>{ const t=msg+"\n\n"+(e?.stack||""); (navigator.clipboard?.writeText(t)).then?.(()=>toast("Erro copiado ✅")); };
+    $("ovSmall").style.display = triedSmall ? "none" : "inline-block";
+    $("ovSmall").onclick=()=>{ currentModel=SMALL_MODEL; $("modelSel").value=currentModel; runDiag(); ov.classList.remove("show"); send(); };
     console.error(e);
   }
 
@@ -507,6 +568,7 @@
   $("modelSel").onchange=(e)=>{
     currentModel=e.target.value;
     $("modelTag").textContent="trocar";
+    runDiag();
     toast("Modelo selecionado — será carregado na próxima mensagem");
   };
   $("attachBtn").onclick=()=> $("fileInput").click();
@@ -521,29 +583,30 @@
   });
   $("startBtn") && ($("startBtn").onclick=()=>{ $("welcome").remove(); input.focus(); });
 
-  // Compatibility check (mobile banner + WebGPU warning)
-  function checkCompat(){
-    const c = $("compat");
-    if(!navigator.gpu){
-      let msg = "<b>Sem WebGPU 😕</b> — esta IA roda dentro do navegador e precisa de WebGPU. ";
-      if(IS_MOBILE){
-        msg += /iPhone|iPad|iPod/i.test(navigator.userAgent)
-          ? "No iPhone use <b>Safari atualizado (iOS 18 ou mais)</b>. "
-          : "No Android use <b>Chrome/Edge bem atualizado</b>. ";
-      } else {
-        msg += "Use <b>Chrome/Edge atualizado</b> no computador. ";
-      }
-      msg += "Sem isso, não roda de graça no aparelho.";
-      c.innerHTML = msg; c.classList.add("show");
+  // ---------- Diagnostic bar (always visible) ----------
+  function runDiag(){
+    const d = $("diag");
+    if(!d) return;
+    const gpu = !!navigator.gpu;
+    const label = MODELS[currentModel] ? MODELS[currentModel].label.split("—")[0].trim() : currentModel;
+    if(!gpu){
+      d.className = "diag diag-bad";
+      d.innerHTML = "⚠️ <b>Sem WebGPU</b> — IA local não roda neste aparelho/navegador. " +
+        (IS_MOBILE
+          ? "No Android use <b>Chrome/Edge bem atualizado</b>; no iPhone <b>Safari 18+</b>. "
+          : "Use <b>Chrome/Edge atualizado</b> no PC. ") +
+        "Sem WebGPU não tem como rodar de graça no aparelho.";
       return;
     }
     if(IS_MOBILE){
-      c.innerHTML = "<b>Modo celular ativado 📱</b> Modelos leves selecionados para caber na RAM. Use <b>Wi-Fi</b> na 1ª carga e mantenha a tela ligada.";
-      c.classList.add("show");
-      setTimeout(()=> c.classList.remove("show"), 9000);
+      d.className = "diag diag-mob";
+      d.innerHTML = "📱 <b>Celular</b> · WebGPU ✅ · Modelo: <b>" + label + "</b> · use <b>Wi-Fi</b> na 1ª carga.";
+    } else {
+      d.className = "diag diag-ok";
+      d.innerHTML = "💻 <b>PC</b> · WebGPU ✅ · Modelo: <b>" + label + "</b>";
     }
   }
-  checkCompat();
+  runDiag();
 </script>
 </body>
 </html>
